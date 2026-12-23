@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>A molecule from random phases</title>
+<link rel="stylesheet" href="slide.css" />
+</head>
+<body>
+<main id="app-shell">
+  <div hidden>
+    <span id="d-slide" hidden mo-value="slide"></span>
+    <span id="d-frames" hidden mo-value="frames"></span>
+    <span id="d-volumes" hidden mo-value="volumes"></span>
+    <span id="d-model" hidden mo-value="model"></span>
+    <span id="d-observed" hidden mo-value="tilt_observed"></span>
+    <span id="d-predicted" hidden mo-value="tilt_predicted"></span>
+  </div>
+  <div id="stage" aria-busy="true">
+    <section class="text">
+      <h1>Tilt the beam, and a molecule appears from random phases</h1>
+      <p class="lead">Electrons reach a spot directly or by a detour, and the two waves interfere. Tilting the beam changes the mix, so the spot brightens or dims in a way that depends on the phases.</p>
+      <div class="evidence">
+        <figure>
+          <figcaption>Two paths to one spot</figcaption>
+          <canvas id="paths" role="img" aria-label="A tilted beam reaches spot g directly and through a second reflection h"></canvas>
+        </figure>
+        <figure data-marimo-lens-inputs="d-slide d-observed d-predicted" data-marimo-lens-label="Brightness against tilt"
+          data-marimo-lens-render-source='{"path":"slide.js"}'>
+          <figcaption id="spot">Brightness of one spot</figcaption>
+          <canvas id="plot" role="img" aria-label="Measured and predicted change in brightness at five beam tilts"></canvas>
+        </figure>
+      </div>
+      <div class="row">
+        <label for="tilt">Beam tilt</label>
+        <input id="tilt" type="range" min="0" max="4" step="1" value="4" />
+        <output id="tilt-v" for="tilt"></output>
+      </div>
+      <p class="credit">Simulated diffraction from thiostrepton (PDB 9CQ0) with exact amplitudes, phased by the Martynowycz lab’s Sspence code. After Figure 1 of Hopkins et al., bioRxiv 2026.12.21.775898.</p>
+    </section>
+
+    <section class="result">
+      <div class="view" id="view" data-marimo-lens-inputs="d-slide d-volumes d-model" data-marimo-lens-label="Phased map"
+        data-marimo-lens-render-source='{"path":"slide.js"}'>
+        <canvas id="atoms"></canvas>
+        <canvas id="map" role="img" aria-label="Map of thiostrepton at the current step. Drag to rotate."></canvas>
+        <p class="match"><strong id="cc"></strong><span>correlation with<br />the true map</span></p>
+      </div>
+      <div class="controls">
+        <div class="row">
+          <label for="step">Phasing progress</label>
+          <input id="step" type="range" min="0" max="1000" step="1" value="0" />
+          <output id="step-v" for="step"></output>
+        </div>
+        <div class="buttons">
+          <button id="play" type="button">Phase it</button>
+          <button id="shuffle" type="button" aria-pressed="false">Shuffle the tilts</button>
+          <fieldset id="res"><legend>Resolution</legend></fieldset>
+        </div>
+        <p id="status" aria-live="polite"></p>
+      </div>
+    </section>
+  </div>
+</main>
+<script type="module" src="slide.js"></script>
+</body>
+</html>
