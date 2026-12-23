@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<base href="./">
+<script data-marimo-studio-runtime>(()=>{try{void window.localStorage}catch{const s=new Map(),k=String;const api={get length(){return s.size},key:i=>Array.from(s.keys())[i]??null,getItem:n=>s.has(k(n))?s.get(k(n)):null,setItem:(n,v)=>{s.set(k(n),k(v))},removeItem:n=>{s.delete(k(n))},clear:()=>{s.clear()}};const storage=new Proxy(api,{get:(t,n)=>n in t?t[n]:typeof n==='string'&&s.has(n)?s.get(n):undefined,set:(t,n,v)=>{if(n in t)return false;s.set(k(n),k(v));return true},deleteProperty:(t,n)=>{s.delete(k(n));return true},has:(t,n)=>n in t||s.has(k(n)),ownKeys:()=>[...s.keys()],getOwnPropertyDescriptor:(t,n)=>s.has(k(n))?{value:s.get(k(n)),writable:true,enumerable:true,configurable:true}:undefined});Object.defineProperty(window,'localStorage',{configurable:true,enumerable:true,get:()=>storage})}})();</script><script data-marimo-studio-runtime>// Starts workers inside an opaque-origin frame. Browsers refuse a worker from an
+// http(s) URL there, and Chromium also refuses a blob: module. This runs before
+// authored scripts, because ES imports construct workers before a page's own
+// code could patch Worker. Same-origin http(s) workers are always rewritten:
+// WebKit reports the refusal through an `error` event, so a thrown error cannot
+// select the ones that need help.
+(() => {
+  if (self.origin !== "null") {
+    return;
+  }
+
+  const dataScript = (source) => `data:text/javascript;charset=utf-8,${encodeURIComponent(source)}`;
+
+  // Serialized into the worker. A data: worker has a data: location, so relative
+  // URLs need the worker's real address as their base.
+  const rebaseWorkerUrls = (workerUrl) => {
+    const absolute = (url) => {
+      try {
+        return new URL(url, workerUrl).href;
+      } catch {
+        return url;
+      }
+    };
+    Object.defineProperty(self, "location", {
+      configurable: true,
+      enumerable: true,
+      value: new URL(workerUrl),
+    });
+    const nativeFetch = self.fetch.bind(self);
+    const nativeImportScripts = self.importScripts.bind(self);
+    self.fetch = (input, init) =>
+      nativeFetch(input instanceof Request ? input : absolute(input), init);
+    self.importScripts = (...urls) => nativeImportScripts(...urls.map(absolute));
+    self.XMLHttpRequest = class XMLHttpRequest extends self.XMLHttpRequest {
+      open(method, url, ...rest) {
+        super.open(method, absolute(url), ...rest);
+      }
+    };
+  };
+
+  const rebase = (url) => `(${String(rebaseWorkerUrls)})(${JSON.stringify(url)});`;
+
+  // Static imports evaluate in order, so the rebase finishes before the worker
+  // module starts, and page messages reach the module's own listeners.
+  const moduleBootstrap = (url) =>
+    `import ${JSON.stringify(dataScript(rebase(url)))};import ${JSON.stringify(url)};`;
+
+  const classicBootstrap = (url) => `${rebase(url)}importScripts(${JSON.stringify(url)});`;
+
+  const blobSource = (url) => {
+    const request = new XMLHttpRequest();
+    request.open("GET", url, false);
+    request.send();
+    return request.responseText;
+  };
+
+  // WebKit runs blob: modules natively, and a data: worker there cannot read the
+  // page's blobs.
+  const runsBlobModules =
+    /AppleWebKit/.test(navigator.userAgent) && !/Chrome\//.test(navigator.userAgent);
+
+  // Chromium caps a worker's URL at 2 MiB. Larger source runs from a private
+  // copy of the blob, which outlives a wrapper that revokes its own URL at once.
+  const blobModule = (url) => {
+    const source = blobSource(url);
+    const script = dataScript(source);
+    if (script.length > 2 * 1024 * 1024) {
+      const copy = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+      return { script: dataScript(`import ${JSON.stringify(copy)};`), copy };
+    }
+    return { script };
+  };
+
+  const start = (url, requested, type) => {
+    const isModule = type === "module";
+    if (url?.protocol === "blob:" && isModule && !runsBlobModules) {
+      try {
+        return blobModule(url.href);
+      } catch {
+        return { script: requested };
+      }
+    }
+    if (url?.origin === new URL(document.baseURI).origin && /^https?:$/.test(url.protocol)) {
+      return { script: dataScript((isModule ? moduleBootstrap : classicBootstrap)(url.href)) };
+    }
+    return { script: requested };
+  };
+
+  const listen = (worker, type, listener, options) => {
+    EventTarget.prototype.addEventListener.call(worker, type, listener, options);
+  };
+
+  // The worker's asynchronous import needs the copy, and only this page can
+  // revoke it. A first message proves the module loaded.
+  const releaseCopyWith = (worker, copy) => {
+    const release = () => URL.revokeObjectURL(copy);
+    listen(worker, "message", release, { once: true });
+    listen(worker, "error", release, { once: true });
+    worker.terminate = () => {
+      release();
+      Object.getPrototypeOf(worker).terminate.call(worker);
+    };
+  };
+
+  // view-script-errors.ts drains this array when the runtime starts and replaces
+  // it with a live sink. A worker failing in a loop reports each distinct
+  // message once.
+  self.__MARIMO_STUDIO_WORKER_ERRORS__ = [];
+  const reported = new Set();
+  const report = (url, event) => {
+    const message = event.message ?? "";
+    const key = `${url}\0${message}`;
+    if (!reported.has(key) && reported.size !== 16) {
+      reported.add(key);
+      self.__MARIMO_STUDIO_WORKER_ERRORS__.push({ url, message });
+    }
+  };
+
+  const parsed = (requested) => {
+    try {
+      return new URL(String(requested), document.baseURI);
+    } catch {
+      return null;
+    }
+  };
+
+  // A Proxy keeps `instanceof Worker`, subclassing, and the constructor's name.
+  self.Worker = new Proxy(self.Worker, {
+    construct(target, [requested, options], newTarget) {
+      const url = parsed(requested);
+      const { type, name } = options ?? {};
+      const { script, copy } = start(url, requested, type);
+      // An opaque origin has no cookies, and the bootstrap's cross-origin import
+      // cannot satisfy `credentials: "include"`.
+      const worker = Reflect.construct(
+        target,
+        [script, { type, name, credentials: "same-origin" }],
+        newTarget,
+      );
+      if (copy) {
+        releaseCopyWith(worker, copy);
+      }
+      // A subclass override would run before the subclass's own fields exist.
+      listen(worker, "error", (event) =>
+        report((url?.href ?? String(requested)).slice(0, 2048), event),
+      );
+      return worker;
+    },
+  });
+})();
+</script><script data-marimo-studio-runtime>if(location.protocol==='file:')addEventListener('DOMContentLoaded',()=>{const n=document.createElement('p');n.setAttribute('role','alert');n.dataset.marimoStudioFileNotice='';n.textContent='This site needs a web server. Browsers block its scripts on file:// pages. Serve this folder over HTTP, for example with uv run --no-project python -m http.server, and open the address it prints.';n.style.cssText='margin:1rem;padding:.75rem 1rem;border-inline-start:3px solid #b7791f;background:#fffbeb;color:#422006;font:14px/1.5 system-ui,sans-serif';document.body.prepend(n)});</script><link data-marimo-studio-runtime rel="stylesheet" crossorigin="anonymous" href="./_marimo-studio/assets/zero-python/cells.css"><link data-marimo-studio-runtime rel="stylesheet" crossorigin="anonymous" href="./_marimo-studio/assets/zero-python/glide-data-editor.css"><link data-marimo-studio-runtime rel="stylesheet" crossorigin="anonymous" href="./_marimo-studio/assets/zero-python/swiper-component.css"><link data-marimo-studio-runtime rel="stylesheet" crossorigin="anonymous" href="./_marimo-studio/assets/zero-python/mount.css"><link data-marimo-studio-runtime rel="stylesheet" crossorigin="anonymous" href="./_marimo-studio/assets/zero-python/zero-python.css"><script data-marimo-studio-runtime>Object.defineProperty(window,'__MARIMO_MOUNT_CONFIG__',{value:Object.freeze({"supportUrl":"./_marimo-studio/views/slide","version":"0.25.2","revision":"8e0a6ffa63f42c8b8b4dccba02b7f21ca5db906b4a73f015ff03961fa8dd2d5d","runtime":"zero-python","runtimeExplicit":false,"replay":false}),writable:false,configurable:false,enumerable:true});</script><script data-marimo-studio-runtime type="module" src="./_marimo-studio/assets/zero-python.js"></script>
+
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>A molecule from random phases</title>
+<link rel="stylesheet" href="slide.css" />
+</head>
+<body>
+<main id="app-shell" data-marimo-lens-scope="article, section, header, footer, nav, aside, figure, fieldset, li, tr, [role=region], [role=group], div:has(&gt; :is(h1, h2, h3, h4, h5, h6))">
+  <div hidden>
+    <span id="d-slide" hidden mo-value="slide" data-marimo-studio-site="site-55b3de00d837adad80d4427ab5e1a6d0f0856054920ec70ef8e0bd33fd9fb7e5"></span>
+    <span id="d-frames" hidden mo-value="frames" data-marimo-studio-site="site-e93d1e7a395eab3ec66fb8231609ad961a2c80e2f4c75ff363853db195ba70d7"></span>
+    <span id="d-volumes" hidden mo-value="volumes" data-marimo-studio-site="site-3b195f9e4c07794ef2820dad845ec0fa585590e4c59963157035feb84f8d54d3"></span>
+    <span id="d-model" hidden mo-value="model" data-marimo-studio-site="site-f4110bc25edfd4520b6150d24e63ebbc046c4703917c50d44951a740b4b6595f"></span>
+    <span id="d-observed" hidden mo-value="tilt_observed" data-marimo-studio-site="site-aa48914891e3628bfb0e3c64caa1564b0487ad2ce37649b530ef9a1c888d1270"></span>
+    <span id="d-predicted" hidden mo-value="tilt_predicted" data-marimo-studio-site="site-83bf755f82d46ef3e442a4886aa531789a4fbb4fe7beaa9e86522764b8e29308"></span>
+  </div>
+  <div id="stage" aria-busy="true">
+    <section class="text">
+      <h1>Tilt the beam, and a molecule appears from random phases</h1>
+      <p class="lead">Electrons reach a spot directly or by a detour, and the two waves interfere. Tilting the beam changes the mix, so the spot brightens or dims in a way that depends on the phases.</p>
+      <div class="evidence">
+        <figure>
+          <figcaption>Two paths to one spot</figcaption>
+          <canvas id="paths" role="img" aria-label="A tilted beam reaches spot g directly and through a second reflection h"></canvas>
+        </figure>
+        <figure data-marimo-lens-inputs="d-slide d-observed d-predicted" data-marimo-lens-label="Brightness against tilt"
+          data-marimo-lens-render-source='{"path":"slide.js"}'>
+          <figcaption id="spot">Brightness of one spot</figcaption>
+          <canvas id="plot" role="img" aria-label="Measured and predicted change in brightness at five beam tilts"></canvas>
+        </figure>
+      </div>
+      <div class="row">
+        <label for="tilt">Beam tilt</label>
+        <input id="tilt" type="range" min="0" max="4" step="1" value="4" />
+        <output id="tilt-v" for="tilt"></output>
+      </div>
+      <p class="credit">Simulated diffraction from thiostrepton (PDB 9CQ0) with exact amplitudes, phased by the Martynowycz lab’s Sspence code. After Figure 1 of Hopkins et al., bioRxiv 2026.12.21.775898.</p>
+    </section>
+
+    <section class="result">
+      <div class="view" id="view" data-marimo-lens-inputs="d-slide d-volumes d-model" data-marimo-lens-label="Phased map"
+        data-marimo-lens-render-source='{"path":"slide.js"}'>
+        <canvas id="atoms"></canvas>
+        <canvas id="map" role="img" aria-label="Map of thiostrepton at the current step. Drag to rotate."></canvas>
+        <p class="match"><strong id="cc"></strong><span>correlation with<br />the true map</span></p>
+      </div>
+      <div class="controls">
+        <div class="row">
+          <label for="step">Phasing progress</label>
+          <input id="step" type="range" min="0" max="1000" step="1" value="0" />
+          <output id="step-v" for="step"></output>
+        </div>
+        <div class="buttons">
+          <button id="play" type="button">Phase it</button>
+          <button id="shuffle" type="button" aria-pressed="false">Shuffle the tilts</button>
+          <fieldset id="res"><legend>Resolution</legend></fieldset>
+        </div>
+        <p id="status" aria-live="polite"></p>
+      </div>
+    </section>
+  </div>
+</main>
+<script type="module" src="slide.js" data-marimo-studio-source-revision="44c3d5cce24941e2dd5fb205e8d7e08f580fce5d60098fdcf9bd815521050312"></script>
+
+<div id="marimo-runtime-root" hidden hx-preserve></div>
+<marimo-filename hidden>notebook.py</marimo-filename>
+</body>
+</html>
