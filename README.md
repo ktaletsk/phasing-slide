@@ -33,3 +33,7 @@ To explore the notebook:
 ```bash
 uvx marimo edit --sandbox phasing.py
 ```
+
+## License
+
+The notebook and slide code are available under the [MIT License](LICENSE). Sspence is a separate MIT-licensed project by the Martynowycz lab. The structure comes from the Protein Data Bank entry [9CQ0](https://www.rcsb.org/structure/9CQ0).
